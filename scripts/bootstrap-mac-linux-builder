@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+state_directory=${BUILDER_STATE_DIRECTORY:-$HOME/.local/share/nix-linux-builder-build-dir}
+roots_directory=${BUILDER_ROOTS_DIRECTORY:-$HOME/.cache/mac-nix-vm-darwin-roots}
+launcher=${BUILDER_LAUNCHER:-$roots_directory/launcher-build-dir}
+keys_directory=${BUILDER_KEYS_DIRECTORY:-$state_directory/keys}
+work_directory=$state_directory/work
+ssh_config=$state_directory/ssh_config
+
+if [[ ! -L $launcher ]]; then
+  printf 'Missing rooted builder launcher: %s\n' "$launcher" >&2
+  printf '%s\n' 'Build and preserve .#packages.aarch64-darwin.linuxBuilder before starting the guest.' >&2
+  exit 1
+fi
+
+vm=$(
+  /nix/var/nix/profiles/default/bin/nix-store -qR "$(readlink -f "$launcher")" \
+    | grep -E '/[a-z0-9]{32}-nixos-vm$' \
+    | head -n 1
+)
+if [[ -z $vm || ! -x $vm/bin/run-nixos-vm ]]; then
+  printf '%s\n' 'Could not locate the rooted VZ VM runner.' >&2
+  exit 1
+fi
+
+if [[ ! -s $keys_directory/builder_ed25519 || ! -s $keys_directory/builder_ed25519.pub ]]; then
+  printf 'Missing user-owned builder keys in %s\n' "$keys_directory" >&2
+  exit 1
+fi
+chmod 0600 "$keys_directory/builder_ed25519"
+mkdir -p "$work_directory"
+
+cat >"$ssh_config" <<EOF
+Host linux-builder-user
+  HostName 127.0.0.1
+  Port 31022
+  User builder
+  IdentityFile $keys_directory/builder_ed25519
+  IdentitiesOnly yes
+  StrictHostKeyChecking no
+  UserKnownHostsFile /dev/null
+EOF
+
+if nc -z 127.0.0.1 31022 >/dev/null 2>&1; then
+  printf '%s\n' 'Port 31022 is already in use; refusing to report an unknown guest as ready.' >&2
+  exit 1
+fi
+
+cd "$work_directory"
+export KEYS=$keys_directory
+export NIX_SSL_CERT_FILE=${NIX_SSL_CERT_FILE:-/etc/ssl/cert.pem}
+printf 'Starting user-scoped Linux builder from %s\n' "$vm"
+printf 'SSH configuration: %s\n' "$ssh_config"
+exec "$vm/bin/run-nixos-vm"

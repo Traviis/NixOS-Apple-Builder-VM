@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+version=${UTM_VERSION:-4.7.5}
+archive="UTM.dmg"
+url="https://github.com/utmapp/UTM/releases/download/v${version}/${archive}"
+temporary_directory=$(mktemp -d)
+trap 'hdiutil detach "$temporary_directory/mount" >/dev/null 2>&1 || true; rm -rf "$temporary_directory"' EXIT
+
+curl --fail --location "$url" --output "$temporary_directory/$archive"
+mkdir "$temporary_directory/mount"
+hdiutil attach "$temporary_directory/$archive" -mountpoint "$temporary_directory/mount" -nobrowse
+
+if [ -w /Applications ]; then
+  ditto "$temporary_directory/mount/UTM.app" /Applications/UTM.app
+  destination=/Applications/UTM.app
+else
+  mkdir -p "$HOME/Applications"
+  ditto "$temporary_directory/mount/UTM.app" "$HOME/Applications/UTM.app"
+  destination="$HOME/Applications/UTM.app"
+fi
+
+xattr -dr com.apple.quarantine "$destination" 2>/dev/null || true
+printf 'UTM installed at %s\n' "$destination"

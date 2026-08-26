@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${MAC_HOST:?Set MAC_HOST to the SSH destination for the Mac}"
+mac=$MAC_HOST
+remote_directory=${REMOTE_DIRECTORY:-Dev/mac-nix-vm}
+builder_state_directory=${BUILDER_STATE_DIRECTORY:-.local/share/nix-linux-builder-build-dir}
+
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$repo_root"
+
+archive=$(mktemp)
+trap 'rm -f "$archive"' EXIT
+tar --exclude=.git --exclude=.jj --exclude=artifacts -czf "$archive" .
+scp "$archive" "$mac:/tmp/mac-nix-vm.tar.gz"
+
+ssh "$mac" "
+  set -eu
+  rm -rf ~/$remote_directory.next
+  mkdir -p ~/$remote_directory.next
+  tar -xzf /tmp/mac-nix-vm.tar.gz -C ~/$remote_directory.next
+  rm -rf ~/$remote_directory
+  mv ~/$remote_directory.next ~/$remote_directory
+
+  state=\$HOME/$builder_state_directory
+  config=\$state/ssh_config
+  ssh -F \"\$config\" linux-builder-user 'rm -rf /tmp/mac-nix-vm; mkdir /tmp/mac-nix-vm'
+  scp -q -F \"\$config\" -r \"\$HOME/$remote_directory\"/. linux-builder-user:/tmp/mac-nix-vm/
+  ssh -F \"\$config\" linux-builder-user \
+    'cd /tmp/mac-nix-vm && nix --extra-experimental-features \"nix-command flakes\" build .#packages.aarch64-linux.diskImage --out-link ~/utm-disk-image --print-build-logs --no-write-lock-file'
+
+  mkdir -p \"\$HOME/$remote_directory/artifacts\"
+  image=\$(ssh -F \"\$config\" linux-builder-user 'find -L ~/utm-disk-image -maxdepth 1 -type f -name \"*.qcow2\" -print -quit')
+  test -n \"\$image\"
+  scp -q -F \"\$config\" \"linux-builder-user:\$image\" \"\$HOME/$remote_directory/artifacts/nix-builder-utm.qcow2\"
+  shasum -a 256 \"\$HOME/$remote_directory/artifacts/nix-builder-utm.qcow2\" > \"\$HOME/$remote_directory/artifacts/nix-builder-utm.qcow2.sha256\"
+"
+
+mkdir -p artifacts
+scp "$mac:$remote_directory/artifacts/nix-builder-utm.qcow2" artifacts/nix-builder-utm.qcow2
+hash=$(sha256sum artifacts/nix-builder-utm.qcow2 | cut -d ' ' -f 1)
+printf '%s  %s\n' "$hash" artifacts/nix-builder-utm.qcow2 >artifacts/nix-builder-utm.qcow2.sha256
+printf 'Image copied to %s/artifacts/nix-builder-utm.qcow2\n' "$repo_root"

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+nix flake check --no-build
+nix eval --raw .#nixosConfigurations.nix-builder-utm.config.system.build.toplevel.drvPath
+nix eval --raw .#nixosConfigurations.input-driven-test.config.system.build.toplevel.drvPath >/dev/null
+nix eval --raw .#nixosConfigurations.mesh-tailscale-test.config.system.build.toplevel.drvPath >/dev/null
+nix eval --raw .#nixosConfigurations.mesh-netbird-test.config.system.build.toplevel.drvPath >/dev/null
+nix eval --json .#nixosConfigurations.input-driven-test.config.services.consul.extraConfig.services \
+  | jq -e '
+      any(.[]; .name == "ssh" and .port == 22)
+      and any(.[]; .name == "nix-builder-aarch64-linux" and .port == 2222)
+    ' >/dev/null
+nix eval --json .#nixosConfigurations.input-driven-test.config.systemd.services \
+  --apply 'services: builtins.attrNames services' \
+  | jq -e '
+      index("consul-vault-agent")
+      and index("consul-vault-agent-ready")
+      and index("nix-builder-vault-agent")
+      and index("sshd-nix-builder")
+    ' >/dev/null
+
+printf '%s\n' "configuration verification passed"
